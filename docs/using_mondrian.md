@@ -69,3 +69,6 @@ Into the radio:
 In many countries amateur transmissions may not hide their meaning. The signal is specified
 in [waveform.md](waveform.md), and the code and weights are public. Check the rules where
 you are before you transmit.
+
+To show your users' stations on the live map at [hamdv.rfcake.com](https://hamdv.rfcake.com),
+see [reporting.md](reporting.md).
