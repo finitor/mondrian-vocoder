@@ -243,6 +243,34 @@ Every pairing locked and read the callsign as often as Mondrian at both ends (12
 measured on any processor
 but an Apple M5 Max.
 
+## Weak-signal receiver, 24 December 2026
+
+The receiver was changed to hold on to weak signals; the signal and the weights were not.
+Speech lost in simulated 50 s transmissions, 12 runs each, percent. The other tables on this
+page were measured with the earlier receiver.
+
+| | Mondrian, before | Mondrian, now | Lite, before | Lite, now |
+|---|---|---|---|---|
+| 0 dB | 0.3 | 0.3 | 0.3 | 0.3 |
+| -6 dB | 14.3 | 1.3 | 14.2 | 1.2 |
+| -8 dB | 65.5 | 9.4 | 65.6 | 9.1 |
+| 10 dB, moderate fading | 0.5 | 0.5 | 0.5 | 0.4 |
+| 0 dB, moderate fading | 3.5 | 1.6 | 3.7 | 1.8 |
+| -3 dB, moderate fading | 12.2 | 4.3 | 12.1 | 4.4 |
+| -6 dB, moderate fading | 42.6 | 10.8 | 42.8 | 11.1 |
+| -8 dB, moderate fading | 69.0 | 29.4 | 68.9 | 30.2 |
+| 10 dB, poor fading | 0.7 | 0.7 | 0.9 | 0.8 |
+| 0 dB, poor fading | 3.6 | 2.7 | 3.9 | 3.1 |
+| -3 dB, poor fading | 11.0 | 4.4 | 10.7 | 4.1 |
+
+Unchanged, bit for bit: the sound of a clean signal and the delay. Locking is as fast or faster,
+and no lock on noise was seen. Worse:
+
+- SSB voice heard as Mondrian: 0.29 -> 0.38 s a minute over 2 hours of many speakers.
+- A weak transmission (-3 dB) cut off without its end marker goes on for 2.4 s instead of 1.6;
+  a strong one stops as before.
+- After a cut-off transmission at 10 dB, the worst re-key seen went from 0.96 to 1.15 s.
+
 ## Not done yet
 
 - Measurements on the air.

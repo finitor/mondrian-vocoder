@@ -10,8 +10,9 @@
 #ifndef RETUNE_SIGN
 #define RETUNE_SIGN 1
 #endif
-#define ACQ_FRAMES 8              /* longest acquisition window, 0.96 s */
-/* A new signal is looked for in windows of 2, 4 and 8 frames. The short ones
+#define ACQ_FRAMES 16             /* longest acquisition window, 1.92 s: for weak and fading signals */
+#define ACQ_KEEP 8                /* of that window, only this much is decoded at the lock */
+/* A new signal is looked for in windows of 2, 4, 8 and 16 frames. The short ones
  * find a good signal quickly; they see fewer pilots, so noise alone reaches
  * higher, and they need a higher peak to be believed. */
 #define ACQ_STEP (FRAME / 2)      /* look every 60 ms while unlocked */
@@ -27,12 +28,17 @@
  * the long window is run again once it fits inside the new signal, and if it
  * disagrees about the frequency, it wins. */
 #define VERIFY_TRIES 8
+#define VERIFY_FRAMES 8           /* the window that checks a lock from 2 or 4 frames: 16 would leave a wrong one for a second more */
 #ifndef ACQ_T4
 #define ACQ_T4 12.0f
 #endif
+/* Noise alone stays under 5.5 with 8 frames and 3.5 with 16. Both are kept at
+ * 9.0, a margin against other signals with pilots built like these. */
+#define ACQ_T8 9.0f
 #define PERIOD (2 * FRAME)
 #define ADV 4                     /* FFT window starts 0.5 ms early */
 #define ACQ_THRESHOLD MONDRIAN_SEARCH_THRESHOLD   /* pilot metric, peak over mean */
+#define LOST_DB -8.5f
 #define LOST_FRAMES 12            /* frames of no signal before giving up */
 #define KAPPA ((NFFT / (float)NC) / 50.0f)
 #define ESN0_PER_SNR (3000.0f * NFFT / FS / NC)
@@ -48,7 +54,10 @@ typedef struct {
 
     int sync, lost, frame, have_prev;
     float pilot;                  /* latest pilot alone: signal over noise, linear */
-    float usual, vol;             /* see rx_gate() */
+    float usual, vol, avg;        /* see rx_gate() */
+    long watch_at, w_fstart;      /* the long window while locked, see rx_watch() */
+    double w_fo;
+    int w_n, verify_n;
     int gone, silent, mute;
     long fstart;                  /* absolute index where the current frame starts */
     long last_search;
@@ -219,11 +228,11 @@ static void rx_commit(rx_t *r, long fstart, double fo) {
     r->nco_n = r->fstart; r->nco_ph = 0;
     r->frame = 0; r->have_prev = 0; r->lost = 0; r->slip_votes = 0; r->ended = 0; r->bad = 0; r->cp_re = r->cp_im = 0; r->cp_n = 0; r->far = 0;
     r->s2 = 0; r->sig = 0;
-    r->usual = 0; r->vol = 1; r->gone = r->silent = r->mute = 0;
+    r->usual = 0; r->vol = 1; r->avg = 0.3f; r->gone = r->silent = r->mute = 0;
     memset(r->prof, 0, sizeof r->prof);
     memset(r->prof2, 0, sizeof r->prof2); r->bad_n = 0;
     memset(r->early, 0, sizeof r->early); r->early_n = 0;
-    r->probe_n = 0;
+    r->probe_n = 0; r->w_n = 0; r->watch_at = fstart + ACQ_FRAMES * FRAME + NFFT + PERIOD;
 }
 
 /* Circular distance between two even-frame starts, in samples. */
@@ -236,7 +245,7 @@ static long frame_gap(long a, long b) {
 static int rx_acquire(mondrian_t *m, rx_t *r, int frames, float thresh, int probe) {
     /* The long window leaves 240 ms after it for the frequency estimate; the
      * short ones, which only pass on a strong signal, use what they have. */
-    int tail = frames == ACQ_FRAMES ? PERIOD : 0;
+    int tail = frames == ACQ_FRAMES || (frames == VERIFY_FRAMES && probe) ? PERIOD : 0;
     int n = frames * FRAME, off = r->len - n - NFFT - tail;
     if (off < 0 || r->base + off < r->fresh) return 0;
     const cpx *y = r->buf + off;
@@ -299,9 +308,10 @@ static int rx_acquire(mondrian_t *m, rx_t *r, int frames, float thresh, int prob
     fo += atan2(ci, cr) / (2 * M_PI * NFFT / FS);
     r->cand_fstart = r->base + off + t0; r->cand_fo = fo;
     if (!probe) {
-        rx_commit(r, r->cand_fstart, fo);
+        rx_commit(r, r->cand_fstart + (frames > ACQ_KEEP ? (frames - ACQ_KEEP) * FRAME : 0), fo);
         r->verify_left = frames == ACQ_FRAMES ? 0 : VERIFY_TRIES;
-        r->verify_at = r->cand_fstart + ACQ_FRAMES * FRAME + NFFT + PERIOD;
+        r->verify_n = frames < VERIFY_FRAMES ? VERIFY_FRAMES : ACQ_FRAMES;
+        r->verify_at = r->cand_fstart + r->verify_n * FRAME + NFFT + PERIOD;
     }
     (void)m;
     return 1;
@@ -391,9 +401,10 @@ static float rx_delay(rx_t *r, const cpx *H, int parity) {
 /* A lock can land on a late path when the first one was in a fade at that
  * moment. The smoothed channel estimate leaves out what lies before the
  * window, so this looks at the bare pilot: samples to move back, or 0. */
+#define EARLY_PEAK 3.2f
 #define EARLY_MIN 6               /* smaller errors are left to the slow tracking */
 static int rx_early(rx_t *r, const cpx *Hls) {
-    float peak = 0;
+    float peak = 0, mean = 0;
     for (int t = 0; t < 64; t++) {
         double a0 = 2 * M_PI * (t - 40) / NFFT, sr = 0, si = 0, c = cos(a0 * K0), d = sin(a0 * K0), cs = cos(a0), sn = sin(a0);
         for (int k = 0; k < NC; k++) {
@@ -403,7 +414,9 @@ static int rx_early(rx_t *r, const cpx *Hls) {
         }
         r->early[t] += 0.1f * ((float)(sr * sr + si * si) - r->early[t]);
         if (r->early[t] > peak) peak = r->early[t];
+        mean += r->early[t] / 64;
     }
+    if (peak < EARLY_PEAK * mean) { r->early_n = 0; return 0; }   /* noise alone is flat */
     int t = 0;
     while (r->early[t] < 0.35f * peak) t++;
     while (t < 63 && r->early[t + 1] > r->early[t]) t++;       /* the top of that path, not its slope */
@@ -434,20 +447,24 @@ static void rx_cp_corr(rx_t *r, long s, double *cr, double *ci) {
  * noise into voice-like sound. So the sound is turned off when the pilots are
  * gone. `now` is one pilot's signal over noise: without a signal it stays under
  * PILOT_NONE 19 times in 20. A signal that was strong is believed gone at once,
- * others after two pilots, a weak one after three. Returns 1 when it has been gone long enough to
- * give up the lock. */
+ * a fair one after two pilots. A weak one (-6 dB in 3 kHz gives about 0.37) is
+ * often under PILOT_NONE, so there the average over about four pilots decides:
+ * noise alone keeps that under AVG_ON 999 times in 1000. Returns 1 when the
+ * signal has been gone long enough to give up the lock. */
 #define PILOT_NONE 0.3f
 #define PILOT_SURE 0.6f
 #define PILOT_STRONG 30.0f        /* about 14 dB SNR */
 #define PILOT_WEAK 4.0f           /* about 5 dB */
+#define AVG_OFF 0.12f
+#define AVG_ON 0.22f
 #define SILENT_FRAMES 16          /* 1.9 s */
 static int rx_gate(rx_t *r, float now, float *out, int n) {
-    if (now < PILOT_NONE) { r->gone++; r->silent++; }
-    else {
-        if (!r->mute || now > PILOT_SURE) { r->gone = 0; r->silent = 0; r->mute = 0; }
-        r->usual += 0.15f * (now - r->usual);
-    }
-    if (r->gone >= (r->usual > PILOT_STRONG ? 1 : r->usual > PILOT_WEAK ? 2 : 3)) r->mute = 1;
+    r->avg += 0.25f * (fminf(now, 2.0f) - r->avg);
+    if (now < PILOT_NONE) r->gone++;
+    else { r->gone = 0; r->usual += 0.15f * (now - r->usual); }
+    if (r->mute) { if (now > PILOT_SURE || r->avg > AVG_ON) r->mute = 0; }
+    else if (r->usual > PILOT_WEAK ? r->gone >= (r->usual > PILOT_STRONG ? 1 : 2) : r->avg < AVG_OFF) { r->mute = 1; r->avg = fminf(r->avg, AVG_OFF); }
+    r->silent = r->mute ? r->silent + 1 : 0;
     const float to = r->mute ? 0.0f : 1.0f, by = 1.0f / 160;  /* over 10 ms */
     for (int i = 0; i < n; i++) {
         r->vol = r->vol < to ? fminf(r->vol + by, to) : fmaxf(r->vol - by, to);
@@ -455,6 +472,8 @@ static int rx_gate(rx_t *r, float now, float *out, int n) {
     }
     return r->silent >= SILENT_FRAMES;
 }
+
+#define CLEAR_DB -3.0f            /* carrier SNR, average over about 0.8 s */
 
 /* Process one frame (pilot, 4 data symbols, next pilot). Returns speech samples. */
 static int rx_frame(mondrian_t *m, rx_t *r, float *out) {
@@ -529,23 +548,28 @@ static int rx_frame(mondrian_t *m, rx_t *r, float *out) {
     /* The pilot phase is precise but only sees +-4 Hz. Beyond that, go by the
      * prefix estimate: jump when the half-second average and the last frames
      * agree that we are off, by what those frames measured. */
+    /* In a fade the noise looks like a change of tuning. So frequency and timing
+     * only follow what this frame says while there is a signal to go by; for a
+     * weak one the long window keeps watch instead, see rx_watch(). */
+    const int clear = snr_db > CLEAR_DB && now > PILOT_SURE;
     double fphi = phi / (2 * M_PI * FRAME / FS);
     double rep = FS / (double)FRAME;                       /* the pilot phase repeats every 8.33 Hz */
     double agree = fabs(remainder(fphi - cp1, rep));       /* does it fit the prefix estimate? */
     int off = fabs(cpf) > 3.5 && fabs(cp1) > 3.5 && cp1 * cpf > 0 && (r->far == 0 || fabs(cp1 - r->cp_last) < 4.0)
               && (fabs(cpf) > 8.0 || agree < 2.0);
     r->far = off ? r->far + 1 : 0;
-    if (RETUNE_ON && r->cp_n >= 3 && r->far >= (fabs(cpf) > 8.0 ? 2 : 3)) {
+    if (RETUNE_ON && clear && r->cp_n >= 3 && r->far >= (fabs(cpf) > 8.0 ? 2 : 3)) {
         r->fo += 0.5 * (cp1 + r->cp_last);
         r->cp_re = r->cp_im = 0; r->cp_n = 0; r->bad = 0; r->far = 0;
         memset(r->prof2, 0, sizeof r->prof2);       /* so a whole-carrier error shows up fast */
-    } else if (snr_db > -3.0f) r->fo += 0.15 * fphi;
+    } else r->fo += 0.15 * fphi * fminf(1.0f, fmaxf(0.0f, now));
     r->cp_last = cp1;
     float dly = rx_delay(r, Hn, (r->frame + 1) & 1);
     r->slip_votes += dly > ADV + 2.5f ? 1 : dly < ADV - 2.5f ? -1 : -(r->slip_votes > 0) + (r->slip_votes < 0);
     memcpy(r->Hprev, Hn, sizeof Hn);
     r->fstart = next;
     r->frame++;
+    if (snr_db <= CLEAR_DB) r->slip_votes = 0;
     if (r->slip_votes >= 8 || r->slip_votes <= -8) {
         int step = r->slip_votes > 0 ? 1 : -1;
         r->fstart += step;                              /* move the window */
@@ -574,15 +598,33 @@ static int rx_frame(mondrian_t *m, rx_t *r, float *out) {
         int n = (int)lround(lag / (2.0 * KAPPA * DF_HZ));
         r->bad = n != 0 && n == r->bad_n ? r->bad + 1 : 0;
         r->bad_n = n;
-        if (RETUNE_ON && r->bad >= 3) {
+        if (RETUNE_ON && clear && r->bad >= 3) {
             r->fo += RETUNE_SIGN * n * DF_HZ;
             r->bad = 0; r->cp_re = r->cp_im = 0; r->cp_n = 0;
             memset(r->prof2, 0, sizeof r->prof2);
         }
     }
-    r->lost = snr_db < -7.0f ? r->lost + 1 : 0;
+    r->lost = snr_db < LOST_DB ? r->lost + 1 : 0;
     if (r->lost > LOST_FRAMES || over) { r->sync = 0; r->last_search = r->base + r->len; r->fresh = r->fstart; dec_reset(m); }
     return nout;
+}
+
+/* While locked, the long window looks again about once a second. If it finds the
+ * signal at another frequency or timing than the one being followed, twice
+ * running and in the same place, move there. */
+static void rx_watch(mondrian_t *m, rx_t *r) {
+    if (r->silent < 6 || r->base + r->len < r->watch_at) { if (r->silent < 6) r->w_n = 0; return; }
+    r->watch_at = r->base + r->len + 2 * FRAME;
+    const long mine = r->fstart - (r->frame & 1) * FRAME;
+    if (!rx_acquire(m, r, ACQ_FRAMES, ACQ_THRESHOLD, 1)) return;
+    const long c = r->cand_fstart; const double f = r->cand_fo;
+    if (fabs(f - r->fo) < 4.0 && frame_gap(c, mine) <= 12) { r->w_n = 0; return; }
+    if (r->w_n && frame_gap(c, r->w_fstart) <= 24 && fabs(f - r->w_fo) < 4.0) {
+        long k = (r->fstart - c + PERIOD / 2) / PERIOD;
+        if (getenv("MONDRIAN_DEBUG")) fprintf(stderr, "watch: %.1f -> %.1f Hz, %ld samples\n", r->fo, f, frame_gap(c, mine));
+        rx_commit(r, c + k * PERIOD, f);
+        dec_reset(m);
+    } else { r->w_n = 1; r->w_fstart = c; r->w_fo = f; }
 }
 
 int mondrian_rx(mondrian_t *m, const float *modem, int n, float *out) {
@@ -612,7 +654,7 @@ int mondrian_rx(mondrian_t *m, const float *modem, int n, float *out) {
             r->last_search = r->base + r->len;
             int full = ++r->searches % (PERIOD / ACQ_STEP) == 0;    /* the long window every 240 ms, as before */
             if (rx_acquire(m, r, 2, ACQ_T2, 0) || rx_acquire(m, r, 4, ACQ_T4, 0)
-                || (full && rx_acquire(m, r, ACQ_FRAMES, ACQ_THRESHOLD, 0))) { r->sync = 1; dec_reset(m); }
+                || (full && (rx_acquire(m, r, 8, ACQ_T8, 0) || rx_acquire(m, r, ACQ_FRAMES, ACQ_THRESHOLD, 0)))) { r->sync = 1; dec_reset(m); }
             r->last_probe = r->base + r->len;
         }
         if (r->sync && r->base + r->len - r->last_probe >= ACQ_STEP) {
@@ -625,13 +667,14 @@ int mondrian_rx(mondrian_t *m, const float *modem, int n, float *out) {
                     if (getenv("MONDRIAN_DEBUG")) fprintf(stderr, "jump %ld samples\n", frame_gap(r->cand_fstart, mine));
                     rx_commit(r, r->cand_fstart, r->cand_fo);
                     r->verify_left = VERIFY_TRIES;
-                    r->verify_at = r->cand_fstart + ACQ_FRAMES * FRAME + NFFT + PERIOD;
+                    r->verify_n = VERIFY_FRAMES;
+                    r->verify_at = r->cand_fstart + VERIFY_FRAMES * FRAME + NFFT + PERIOD;
                     dec_reset(m);
                 } else { r->prev_cand = r->cand_fstart; r->probe_n = 1; }
             } else r->probe_n = 0;
             if (r->sync && r->verify_left && r->base + r->len >= r->verify_at) {
                 r->verify_left--; r->verify_at += PERIOD;
-                if (rx_acquire(m, r, ACQ_FRAMES, ACQ_THRESHOLD, 1) && frame_gap(r->cand_fstart, mine) <= JUMP_TOL) {
+                if (rx_acquire(m, r, r->verify_n, r->verify_n == ACQ_FRAMES ? ACQ_THRESHOLD : ACQ_T8, 1) && frame_gap(r->cand_fstart, mine) <= JUMP_TOL) {
                     r->verify_left = 0;
                     if (fabs(r->cand_fo - r->fo) > 25.0) {
                         /* same signal, other frequency: restart on it at the frame now due */
@@ -647,6 +690,7 @@ int mondrian_rx(mondrian_t *m, const float *modem, int n, float *out) {
                 }
             }
         }
+        if (r->sync) rx_watch(m, r);
         while (r->sync && r->fstart + FRAME + NSYM + NFFT + 8 <= r->base + r->len) {
             if (r->fstart + NCP - ADV < r->base) { r->fstart += PERIOD; continue; }
             nout += rx_frame(m, r, out + nout);

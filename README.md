@@ -219,22 +219,35 @@ receiver decodes and hands over a whole frame at a time. Sound cards and the
 radio's own filters come on top, typically 50 to 100 ms. Analog SSB is a few
 tens of milliseconds; a mobile phone call is commonly 150 to 300 ms.
 
-The receiver looks for a new signal every 60 ms in windows of 0.24, 0.48
-and 0.96 seconds. A signal down to about -3 dB SNR is caught by the shortest
-window, 0.2 s after it appears; weaker ones take up to a second. About the
+The receiver looks for a new signal every 60 ms in windows of 0.24, 0.48,
+0.96 and 1.92 seconds. A signal down to about -3 dB SNR is caught by the shortest
+window, 0.2 s after it appears; weaker ones take up to a second or two. About the
 first 0.12 s of speech in a transmission is not reproduced. `c/lock_test`
 measures lock time, whether the frequency was right, and false locks before
 and after a transmission.
 
-A lock from the shortest window is checked against the long window about a
-second later, which corrects the frequency if fading paths misled the first
+A lock from a short window is checked against the 0.96 s window as soon as
+it fits inside the signal, which corrects the frequency if fading paths misled the first
 estimate. While locked, the receiver also keeps looking for a strong signal
 with different frame timing: if a transmission is cut off without its end
 marker and another starts straight away, it moves to the new one in about
 0.4 s (worst seen 1 s). `c/rekey_test` measures that.
 If a transmission is cut off and nothing follows, the receiver turns the sound off
-when the pilots are gone, within about half a second, instead of turning the noise into
-voice-like sound.
+when the pilots are gone instead of turning the noise into voice-like sound: a strong
+signal at once, a weak one, which might only be fading, after one to two seconds.
+
+**Weak signals.** Since 24 December 2026 the receiver holds on to weak signals much
+longer. Speech lost in simulated 50 s transmissions, before and after, the same for
+Mondrian and Mondrian Lite:
+
+| | -6 dB | -8 dB | -6 dB, moderate fading | -3 dB, poor fading |
+|---|---|---|---|---|
+| Before | 14% | 66% | 43% | 11% |
+| Now | 1% | 9% | 11% | 4% |
+
+Strong signals, the sound and the delay are unchanged, bit for bit, and so is the signal
+on the air: old and new stations work together. The quality graphs on this page were
+measured with the earlier receiver.
 
 ## Use it
 
