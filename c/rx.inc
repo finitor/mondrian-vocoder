@@ -36,6 +36,7 @@
  * 9.0, a margin against other signals with pilots built like these. */
 #define ACQ_T8 9.0f
 #define PERIOD (2 * FRAME)
+#define SHIFT_MAX 14              /* pilot shift searched, samples: about 200 Hz off tune */
 #define ADV 4                     /* FFT window starts 0.5 ms early */
 #define ACQ_THRESHOLD MONDRIAN_SEARCH_THRESHOLD   /* pilot metric, peak over mean */
 #define LOST_DB -8.5f
@@ -50,7 +51,9 @@ typedef struct {
     long base;                    /* absolute index of buf[0] */
     int len;
     cpx ptime[2][NFFT];           /* pilots in the time domain */
-    float *metric;                /* 2 x PERIOD */
+    float *metric;                /* 2 x PERIOD, then its two halves laid out for the shift search */
+    float *corr[2];               /* power of the correlation with each pilot at buf[i], for i < corr_n */
+    int corr_n;
 
     int sync, lost, frame, have_prev;
     float pilot;                  /* latest pilot alone: signal over noise, linear */
@@ -94,7 +97,8 @@ static void rx_open(mondrian_t *m) {
     rx_t *r = calloc(1, sizeof *r);
     m->rx = r;
     r->buf = malloc(sizeof(cpx) * RX_CAP);
-    r->metric = malloc(sizeof(float) * 2 * PERIOD);
+    r->metric = malloc(sizeof(float) * (4 * PERIOD + 4 * SHIFT_MAX));
+    for (int root = 0; root < 2; root++) r->corr[root] = malloc(sizeof(float) * RX_CAP);
     /* complex band-pass centred on 1500 Hz, +-1450 Hz: analytic signal */
     for (int i = 0; i < RX_TAPS; i++) {
         double n = i - (RX_TAPS - 1) / 2.0, a = 2.0 * i / (RX_TAPS - 1) - 1.0, fc = 1450.0;
@@ -114,13 +118,13 @@ static void rx_open(mondrian_t *m) {
 
 static void rx_close(mondrian_t *m) {
     rx_t *r = m->rx;
-    free(r->buf); free(r->metric); free(r);
+    free(r->buf); free(r->metric); free(r->corr[0]); free(r->corr[1]); free(r);
 }
 
 void mondrian_rx_reset(mondrian_t *m) {
     rx_t *r = m->rx;
     memset(r->hist, 0, sizeof r->hist);
-    r->base = 0; r->len = 0;
+    r->base = 0; r->len = 0; r->corr_n = 0;
     r->sync = 0; r->lost = 0; r->last_search = 0; r->fresh = 0; r->searches = 0; r->last_probe = 0; r->probe_n = 0; r->verify_left = 0;
     r->id_n = 0; memset(r->id_acc, 0, sizeof r->id_acc);
     r->call[0] = r->grid[0] = 0;
@@ -241,6 +245,26 @@ static long frame_gap(long a, long b) {
     return d > PERIOD / 2 ? PERIOD - d : d;
 }
 
+/* Correlates the samples that have come in since the last search with both
+ * pilots. The search windows overlap, and each search moves on by only half a
+ * frame: keeping the results saves working each one out some 24 times. */
+static void rx_correlate(rx_t *r) {
+    const int end = r->len - NFFT;
+    for (int root = 0; root < 2; root++) {
+        const cpx *p = r->ptime[root];
+        for (int i = r->corr_n; i < end; i++) {
+            const cpx *y = r->buf + i;
+            float sr = 0, si = 0;
+            for (int k = 0; k < NFFT; k++) {       /* y * conj(p) */
+                sr += y[k].re * p[k].re + y[k].im * p[k].im;
+                si += y[k].im * p[k].re - y[k].re * p[k].im;
+            }
+            r->corr[root][i] = sr * sr + si * si;
+        }
+    }
+    if (end > r->corr_n) r->corr_n = end;
+}
+
 /* With probe set, a find is only noted in cand_fstart and cand_fo. */
 static int rx_acquire(mondrian_t *m, rx_t *r, int frames, float thresh, int probe) {
     /* The long window leaves 240 ms after it for the frequency estimate; the
@@ -250,27 +274,28 @@ static int rx_acquire(mondrian_t *m, rx_t *r, int frames, float thresh, int prob
     if (off < 0 || r->base + off < r->fresh) return 0;
     const cpx *y = r->buf + off;
     float *M0 = r->metric, *M1 = r->metric + PERIOD, mean = 0;
+    rx_correlate(r);
     memset(r->metric, 0, sizeof(float) * 2 * PERIOD);
     for (int root = 0; root < 2; root++) {
         float *M = root ? M1 : M0;
-        const cpx *p = r->ptime[root];
-        for (int i = 0; i < n; i++) {
-            float sr = 0, si = 0;
-            for (int k = 0; k < NFFT; k++) {       /* y * conj(p) */
-                sr += y[i + k].re * p[k].re + y[i + k].im * p[k].im;
-                si += y[i + k].im * p[k].re - y[i + k].re * p[k].im;
-            }
-            M[i % PERIOD] += sr * sr + si * si;
+        for (int i = 0; i < n; i += PERIOD) {      /* windows are whole periods long */
+            const float *e = r->corr[root] + off + i;
+            for (int t = 0; t < PERIOD; t++) M[t] += e[t];
         }
         for (int i = 0; i < PERIOD; i++) mean += M[i] / PERIOD;
     }
     /* A frequency offset f moves the two pilots' peaks by +-KAPPA*f samples.
      * Multiply the metrics so only the shift that lines up every path wins. */
     int bestd = 0; double bests = -1;
-    for (int d = -14; d <= 14; d++) {
+    float *A = r->metric + 2 * PERIOD, *B = A + PERIOD + 2 * SHIFT_MAX;   /* M0, and M1 half a period on, with room to shift */
+    for (int t = 0; t < PERIOD + 2 * SHIFT_MAX; t++) {
+        A[t] = M0[(t - SHIFT_MAX + PERIOD) % PERIOD];
+        B[t] = M1[(t + FRAME - SHIFT_MAX + PERIOD) % PERIOD];
+    }
+    for (int d = -SHIFT_MAX; d <= SHIFT_MAX; d++) {
         double s = 0;
         for (int t = 0; t < PERIOD; t++)
-            s += (double)M0[(t - d + PERIOD) % PERIOD] * M1[(t + FRAME + d) % PERIOD];
+            s += (double)A[t - d + SHIFT_MAX] * B[t + d + SHIFT_MAX];
         if (s > bests) { bests = s; bestd = d; }
     }
     int d = bestd, pk = 0; float peak = 0;
@@ -639,6 +664,9 @@ int mondrian_rx(mondrian_t *m, const float *modem, int n, float *out) {
             if (drop < chunk) drop = chunk;             /* cannot happen with these sizes */
             memmove(r->buf, r->buf + drop, sizeof(cpx) * (size_t)(r->len - drop));
             r->len -= drop; r->base += drop;
+            const int kept = r->corr_n > drop ? r->corr_n - drop : 0;
+            for (int root = 0; root < 2; root++) memmove(r->corr[root], r->corr[root] + drop, sizeof(float) * (size_t)kept);
+            r->corr_n = kept;
         }
         for (int i = 0; i < chunk; i++) {
             memmove(r->hist, r->hist + 1, sizeof(float) * (RX_TAPS - 1));
