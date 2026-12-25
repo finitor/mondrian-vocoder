@@ -9,8 +9,8 @@ is 8 kHz mono float: ordinary audio, into and out of an SSB radio.
   includes `rx.inc`.
 - Compile with `-O3 -ffast-math`, in debug builds too: without optimisation it is
   several times slower.
-- Ship one weights file with your program and give its path to `mondrian_open`, which
-  returns NULL if it cannot read it:
+- Ship one weights file with your program and give its path to `mondrian_open`, or its contents
+  to `mondrian_open_memory`. Both return NULL if they cannot read it:
   - `weights/mondrian.bin`: Mondrian, 15 MB, 8-bit, about 67 MB of memory.
   - `weights/mondrian_lite.bin`: Mondrian Lite, 3.2 MB, 8-bit, about 21 MB of memory and
     about a quarter of the computing. For small processors.
@@ -24,8 +24,6 @@ is 8 kHz mono float: ordinary audio, into and out of an SSB radio.
 ## Rules
 
 - Use one `mondrian_t` from one thread at a time.
-- Run one receiver at a time per process: some working memory is shared between
-  receivers, also of different `mondrian_t`.
 - Do not call it on a real-time audio thread. The receiver works in lumps of 120 ms of
   signal, about 7 ms of computing each on an Apple M5 Max. When it locks it can hand over up to ten
   frames at once. Keep some speech queued ahead of the speaker.
@@ -57,7 +55,8 @@ Into the radio:
 2. It returns 0 while there is no signal. It finds one by itself up to about 200 Hz off tune.
 3. Play what comes out as it is. Turn off noise reduction, noise blanker and notch in the radio.
 
-`mondrian_rx_status` gives lock, SNR in 3 kHz, tuning error, callsign and grid. The other calls in
+`mondrian_rx_status` gives lock, SNR in 3 kHz, tuning error, callsign and grid. `mondrian_rx_ended`
+tells an over that ended from one that faded or was cut off. The other calls in
 `mondrian.h` are for displays.
 
 ## Example

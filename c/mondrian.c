@@ -641,16 +641,26 @@ int mondrian_tx_end(mondrian_t *m, float *out) {
  * rows, columns and bits (int32). 32 bits: floats. 8 bits: one float scale per
  * row, then the rows as signed bytes. Version 5 (Mondrian Lite): the same with
  * one more number in the header, the decoder's width at 100 frames/s. */
-static int read_tables(FILE *f, float *w, size_t n) {
+typedef struct { FILE *f; const unsigned char *p; size_t left; } src_t;   /* a file, or memory when f is NULL */
+
+static int src_read(src_t *s, void *to, size_t size, size_t n) {
+    if (s->f) return fread(to, size, n, s->f) == n;
+    if (n > s->left / size) return 0;
+    memcpy(to, s->p, size * n);
+    s->p += size * n; s->left -= size * n;
+    return 1;
+}
+
+static int read_tables(src_t *f, float *w, size_t n) {
     while (n) {
         int32_t t[3];
-        if (fread(t, 4, 3, f) != 3 || t[0] < 1 || t[1] < 1 || (size_t)t[0] > n / (size_t)t[1]) return 0;
+        if (!src_read(f, t, 4, 3) || t[0] < 1 || t[1] < 1 || (size_t)t[0] > n / (size_t)t[1]) return 0;
         size_t rows = (size_t)t[0], cols = (size_t)t[1], k = rows * cols;
-        if (t[2] == 32) { if (fread(w, sizeof(float), k, f) != k) return 0; }
+        if (t[2] == 32) { if (!src_read(f, w, sizeof(float), k)) return 0; }
         else if (t[2] == 8) {
             float *scale = malloc(rows * sizeof(float));
             int8_t *q = malloc(k);
-            int ok = scale && q && fread(scale, sizeof(float), rows, f) == rows && fread(q, 1, k, f) == k;
+            int ok = scale && q && src_read(f, scale, sizeof(float), rows) && src_read(f, q, 1, k);
             for (size_t r = 0; ok && r < rows; r++)
                 for (size_t c = 0; c < cols; c++) w[r * cols + c] = scale[r] * q[r * cols + c];
             free(scale); free(q);
@@ -660,11 +670,9 @@ static int read_tables(FILE *f, float *w, size_t n) {
     }
     return 1;
 }
-mondrian_t *mondrian_open(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
+static mondrian_t *open_from(src_t *f) {
     int32_t hdr[9], d2 = 0;
-    if (fread(hdr, 4, 9, f) != 9 || memcmp(hdr, "MDRN", 4) || hdr[1] < 2 || hdr[1] > 5 || (hdr[1] == 5 && (fread(&d2, 4, 1, f) != 1 || d2 < 1))) { fclose(f); return NULL; }
+    if (!src_read(f, hdr, 4, 9) || memcmp(hdr, "MDRN", 4) || hdr[1] < 2 || hdr[1] > 5 || (hdr[1] == 5 && (!src_read(f, &d2, 4, 1) || d2 < 1))) return NULL;
     mondrian_t *m = calloc(1, sizeof *m);
     m->edim = hdr[2]; m->en1 = hdr[3]; m->en2 = hdr[4];
     m->ddim = hdr[5]; m->dn1 = hdr[6]; m->dn2 = hdr[7]; m->mult = hdr[8];
@@ -682,10 +690,9 @@ mondrian_t *mondrian_open(const char *path) {
              + (m->harm ? (size_t)(PBINS + 2 * NBIN + 1) * (m->ddim2 + 1) : 0)
              + (size_t)NBANK * NC * NC * 2;
     m->weights = malloc(n * sizeof(float));
-    if (!m->weights || !(hdr[1] >= 4 ? read_tables(f, m->weights, n) : fread(m->weights, sizeof(float), n, f) == n)) {
-        fclose(f); free(m->weights); free(m); return NULL;
+    if (!m->weights || !(hdr[1] >= 4 ? read_tables(f, m->weights, n) : src_read(f, m->weights, sizeof(float), n))) {
+        free(m->weights); free(m); return NULL;
     }
-    fclose(f);
     const float *p = m->weights;
     int e = m->edim, d = m->ddim, dd = m->ddim2;
     m->e_inp = take(&p, (size_t)3 * e * NFEAT); m->e_inpb = take(&p, e);
@@ -721,6 +728,19 @@ mondrian_t *mondrian_open(const char *path) {
     dec_reset(m);
     rx_open(m);
     return m;
+}
+
+mondrian_t *mondrian_open(const char *path) {
+    src_t s = {fopen(path, "rb"), NULL, 0};
+    if (!s.f) return NULL;
+    mondrian_t *m = open_from(&s);
+    fclose(s.f);
+    return m;
+}
+
+mondrian_t *mondrian_open_memory(const void *weights, size_t size) {
+    src_t s = {NULL, weights, size};
+    return weights ? open_from(&s) : NULL;
 }
 
 void mondrian_close(mondrian_t *m) {

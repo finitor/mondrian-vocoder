@@ -7,6 +7,8 @@
 #ifndef MONDRIAN_H
 #define MONDRIAN_H
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,6 +21,8 @@ typedef struct mondrian mondrian_t;
 
 /* Load a weights file. NULL on failure. */
 mondrian_t *mondrian_open(const char *weights_path);
+/* The same from a weights file already in memory, which may be freed afterwards. */
+mondrian_t *mondrian_open_memory(const void *weights, size_t size);
 void mondrian_close(mondrian_t *m);
 
 /* ---- transmit ---- */
@@ -53,6 +57,9 @@ void mondrian_rx_reset(mondrian_t *m);
 #define MONDRIAN_RX_MAX_OUT(n) (2 * (n) + 19200)
 int mondrian_rx(mondrian_t *m, const float *modem, int n, float *out);
 void mondrian_rx_status(const mondrian_t *m, mondrian_status_t *st);
+/* 1 if the last signal ended with its end marker, from then until the next
+ * lock or reset; 0 if it faded, was cut off or is still there. */
+int mondrian_rx_ended(const mondrian_t *m);
 
 /* For a constellation display: the equalized symbols of the last frame
  * (MONDRIAN_SCOPE_POINTS I/Q pairs, 4 symbols x 47 carriers) and the SNR of

@@ -10,3 +10,4 @@ c/test_mondrian
 c/latency_test
 c/lock_test
 c/rekey_test
+c/api_test

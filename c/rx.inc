@@ -124,7 +124,7 @@ static void rx_close(mondrian_t *m) {
 void mondrian_rx_reset(mondrian_t *m) {
     rx_t *r = m->rx;
     memset(r->hist, 0, sizeof r->hist);
-    r->base = 0; r->len = 0; r->corr_n = 0;
+    r->base = 0; r->len = 0; r->corr_n = 0; r->ended = 0;
     r->sync = 0; r->lost = 0; r->last_search = 0; r->fresh = 0; r->searches = 0; r->last_probe = 0; r->probe_n = 0; r->verify_left = 0;
     r->id_n = 0; memset(r->id_acc, 0, sizeof r->id_acc);
     r->call[0] = r->grid[0] = 0;
@@ -140,6 +140,8 @@ void mondrian_rx_status(const mondrian_t *m, mondrian_status_t *st) {
     memcpy(st->callsign, r->call, sizeof st->callsign);
     memcpy(st->grid, r->grid, sizeof st->grid);
 }
+
+int mondrian_rx_ended(const mondrian_t *m) { return ((const rx_t *)m->rx)->ended; }
 
 int mondrian_rx_scope(const mondrian_t *m, float *iq, float *carrier_snr_db) {
     const rx_t *r = m->rx;
@@ -173,7 +175,7 @@ long mondrian_rx_data(const mondrian_t *m, float *soft, int n) {
 /* ------------------------------------------------------------ station ID */
 static void id_viterbi(const float *llr, int8_t *bits) {
     enum { N = ID_K, WRAPS = 3, NS = 64 };
-    static int8_t back[WRAPS * N][NS];
+    int8_t back[WRAPS * N][NS];
     float metric[NS] = {0}, nm[NS];
     for (int t = 0; t < WRAPS * N; t++) {
         float l0 = llr[2 * (t % N)], l1 = llr[2 * (t % N) + 1], best = -1e30f;
@@ -693,6 +695,10 @@ int mondrian_rx(mondrian_t *m, const float *modem, int n, float *out) {
                                                    || (frame_gap(r->cand_fstart, mine) > 8 && r->lost >= 2))) {
                 if (r->probe_n && frame_gap(r->cand_fstart, r->prev_cand) <= 8) {
                     if (getenv("MONDRIAN_DEBUG")) fprintf(stderr, "jump %ld samples\n", frame_gap(r->cand_fstart, mine));
+                    if (frame_gap(r->cand_fstart, mine) > JUMP_TOL) {   /* another transmission: its ID is not this one's */
+                        memset(r->id_acc, 0, sizeof r->id_acc);
+                        r->call[0] = r->grid[0] = 0;
+                    }
                     rx_commit(r, r->cand_fstart, r->cand_fo);
                     r->verify_left = VERIFY_TRIES;
                     r->verify_n = VERIFY_FRAMES;
