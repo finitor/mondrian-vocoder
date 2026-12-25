@@ -56,7 +56,8 @@ Into the radio:
 3. Play what comes out as it is. Turn off noise reduction, noise blanker and notch in the radio.
 
 `mondrian_rx_status` gives lock, SNR in 3 kHz, tuning error, callsign and grid. `mondrian_rx_ended`
-tells an over that ended from one that faded or was cut off. The other calls in
+tells an over that ended from one that faded or was cut off. `mondrian_rx_id_times` says how many times in
+a row the callsign was read: on a very weak signal, wait for a second time before showing it. The other calls in
 `mondrian.h` are for displays.
 
 ## Example

@@ -89,6 +89,7 @@ typedef struct {
     float acq[MONDRIAN_SEARCH_POINTS];         /* last search: pilot correlation across one frame pair */
     long acq_serial;
     char call[12], grid[8];
+    int id_times;                 /* the ID in call and grid has been decoded this often in a row */
     float scope[ND * NC * 2];     /* last frame's equalized symbols */
     float car_snr[NC];            /* per-carrier SNR, dB */
 } rx_t;
@@ -127,7 +128,7 @@ void mondrian_rx_reset(mondrian_t *m) {
     r->base = 0; r->len = 0; r->corr_n = 0; r->ended = 0;
     r->sync = 0; r->lost = 0; r->last_search = 0; r->fresh = 0; r->searches = 0; r->last_probe = 0; r->probe_n = 0; r->verify_left = 0;
     r->id_n = 0; memset(r->id_acc, 0, sizeof r->id_acc);
-    r->call[0] = r->grid[0] = 0;
+    r->call[0] = r->grid[0] = 0; r->id_times = 0;
     dec_reset(m);
 }
 
@@ -141,6 +142,7 @@ void mondrian_rx_status(const mondrian_t *m, mondrian_status_t *st) {
     memcpy(st->grid, r->grid, sizeof st->grid);
 }
 
+int mondrian_rx_id_times(const mondrian_t *m) { return ((const rx_t *)m->rx)->id_times; }
 int mondrian_rx_ended(const mondrian_t *m) { return ((const rx_t *)m->rx)->ended; }
 
 int mondrian_rx_scope(const mondrian_t *m, float *iq, float *carrier_snr_db) {
@@ -218,8 +220,11 @@ static void id_try(rx_t *r) {
         for (int i = 0; i < 28; i++) call = (call << 1) | bits[i];
         for (int i = 0; i < 15; i++) grid = (grid << 1) | bits[28 + i];
         if (call >= 37L * 36 * 10 * 27 * 27 * 27) continue;
+        char was[sizeof r->call + sizeof r->grid];
+        memcpy(was, r->call, sizeof r->call); memcpy(was + sizeof r->call, r->grid, sizeof r->grid);
         unpack_call(call, r->call);
         unpack_grid(grid, r->grid);
+        r->id_times = !strcmp(was, r->call) && !strcmp(was + sizeof r->call, r->grid) ? r->id_times + 1 : 1;
         return;
     }
 }
@@ -697,7 +702,7 @@ int mondrian_rx(mondrian_t *m, const float *modem, int n, float *out) {
                     if (getenv("MONDRIAN_DEBUG")) fprintf(stderr, "jump %ld samples\n", frame_gap(r->cand_fstart, mine));
                     if (frame_gap(r->cand_fstart, mine) > JUMP_TOL) {   /* another transmission: its ID is not this one's */
                         memset(r->id_acc, 0, sizeof r->id_acc);
-                        r->call[0] = r->grid[0] = 0;
+                        r->call[0] = r->grid[0] = 0; r->id_times = 0;
                     }
                     rx_commit(r, r->cand_fstart, r->cand_fo);
                     r->verify_left = VERIFY_TRIES;

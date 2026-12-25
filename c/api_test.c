@@ -52,8 +52,10 @@ int main(int argc, char **argv) {
         memcpy(got[0] + g[0], out, sizeof(float) * (size_t)k); g[0] += k;
     }
     expect(mondrian_rx_ended(a) == 1, "an over with its end marker ended");
+    int times = mondrian_rx_id_times(a);
     mondrian_rx_reset(a);
     expect(mondrian_rx_ended(a) == 0, "a reset forgets it");
+    expect(times >= 2 && mondrian_rx_id_times(a) == 0, "a callsign read again and again is counted, until a reset");
     for (int i = 0; i < end; i += 80) {       /* and with b between its calls */
         int k = mondrian_rx(a, air[0] + i, 80, out);
         memcpy(got[1] + g[1], out, sizeof(float) * (size_t)k); g[1] += k;

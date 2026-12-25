@@ -60,6 +60,10 @@ void mondrian_rx_status(const mondrian_t *m, mondrian_status_t *st);
 /* 1 if the last signal ended with its end marker, from then until the next
  * lock or reset; 0 if it faded, was cut off or is still there. */
 int mondrian_rx_ended(const mondrian_t *m);
+/* How many times in a row the callsign and grid in the status have been
+ * decoded, 0 for none. The receiver tries every 1.2 s, and the ID has only an
+ * 11-bit check: on a very weak signal one decode can be wrong. */
+int mondrian_rx_id_times(const mondrian_t *m);
 
 /* For a constellation display: the equalized symbols of the last frame
  * (MONDRIAN_SCOPE_POINTS I/Q pairs, 4 symbols x 47 carriers) and the SNR of
