@@ -82,8 +82,9 @@ int mondrian_rx_scope(const mondrian_t *m, float *iq, float *carrier_snr_db);
  * mondrian_rx_search: what the last search for a signal saw: the pilot
  * correlation across one 240 ms frame pair, in MONDRIAN_SEARCH_POINTS bins of
  * 1 ms, as a ratio to its mean (a lock needs a spike of about
- * MONDRIAN_SEARCH_THRESHOLD). Searches run only while unlocked. Returns the
- * number of searches made so far, so a caller can tell when it is new. */
+ * MONDRIAN_SEARCH_THRESHOLD, and one that accounts for enough of the sound
+ * there). Searches run only while unlocked. Returns the number of searches
+ * made so far, so a caller can tell when it is new. */
 #define MONDRIAN_IMPULSE_POINTS 64
 #define MONDRIAN_SEARCH_POINTS 240
 #define MONDRIAN_SEARCH_THRESHOLD 9.0f

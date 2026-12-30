@@ -1,5 +1,6 @@
 /* The library's calls around the signal: weights from memory, how an over
- * ended, whose callsign it is, and two receivers side by side.
+ * ended, whose callsign it is, two receivers side by side, and clicks that
+ * are no signal.
  * usage: api_test WEIGHTS speech16k.raw(f32) */
 #include "mondrian.h"
 #include <stdio.h>
@@ -77,6 +78,23 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 8000 * 4; i += 80) mondrian_rx(b, air[1] + i, 80, out);
     mondrian_rx_status(b, &s);
     expect(!s.sync && !mondrian_rx_ended(b), "an over cut off did not end");
+
+    /* Clicks of noise, 10 ms every 0.3 s: silence between them makes any match stand out. */
+    float heard = 0;
+    for (unsigned t = 1; t <= 10; t++) {
+        unsigned rnd = t;
+        mondrian_rx_reset(b);
+        for (int i = 0; i < 8000 * 6; i += 80) {
+            float x[80] = {0};
+            for (int k = 0; k < 80 && i % 2400 == 0; k++) {
+                rnd = (rnd * 1664525u + 1013904223u) & 0xffffffffu;
+                x[k] = 0.3f * ((float)(rnd >> 8) / 8388608.0f - 1.0f);
+            }
+            heard += (float)mondrian_rx(b, x, 80, out) / 16000.0f;
+        }
+    }
+    printf("      %.1f s of speech from 60 s of clicks\n", heard);
+    expect(heard < 6.0f, "clicks of noise are not taken for a signal");
     (void)na; (void)nb;
     mondrian_close(a); mondrian_close(b);
     puts(bad ? "FAIL" : "PASS");

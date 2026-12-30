@@ -35,6 +35,12 @@
 /* Noise alone stays under 5.5 with 8 frames and 3.5 with 16. Both are kept at
  * 9.0, a margin against other signals with pilots built like these. */
 #define ACQ_T8 9.0f
+/* The thresholds above compare a peak with the rest of the window, so a sound
+ * that starts, stops or drops out passes them on a poor match: most of the
+ * window is quiet. The two pilots must also account for this share of the power
+ * they were found in. Real signals gave 0.15 at -8 dB SNR and up to 0.99; other
+ * signals (Morse, data bursts, dropouts) 0.01 to 0.19. */
+#define ACQ_MATCH 0.12f
 #define PERIOD (2 * FRAME)
 #define SHIFT_MAX 14              /* pilot shift searched, samples: about 200 Hz off tune */
 #define ADV 4                     /* FFT window starts 0.5 ms early */
@@ -51,6 +57,7 @@ typedef struct {
     long base;                    /* absolute index of buf[0] */
     int len;
     cpx ptime[2][NFFT];           /* pilots in the time domain */
+    float ppower[2];              /* and the energy of each */
     float *metric;                /* 2 x PERIOD, then its two halves laid out for the shift search */
     float *corr[2];               /* power of the correlation with each pilot at buf[i], for i < corr_n */
     int corr_n;
@@ -113,6 +120,9 @@ static void rx_open(mondrian_t *m) {
         memset(F, 0, sizeof F);
         memcpy(F + K0, m->pilot[root], sizeof(cpx) * NC);
         fft_inv(&m->f160, F, r->ptime[root]);
+        r->ppower[root] = 0;
+        for (int k = 0; k < NFFT; k++)
+            r->ppower[root] += r->ptime[root][k].re * r->ptime[root][k].re + r->ptime[root][k].im * r->ptime[root][k].im;
     }
     mondrian_rx_reset(m);
 }
@@ -231,8 +241,8 @@ static void id_try(rx_t *r) {
 
 /* ------------------------------------------------------------ acquisition */
 /* Search the last `frames` frames of the buffer for a pilot peak of at least
- * `thresh` times the mean. On success sets fstart (an even frame boundary
- * inside the window) and fo. */
+ * `thresh` times the mean that is a good enough match (ACQ_MATCH). On success
+ * sets fstart (an even frame boundary inside the window) and fo. */
 static void rx_commit(rx_t *r, long fstart, double fo) {
     r->fo = fo;
     r->fstart = fstart;
@@ -322,6 +332,18 @@ static int rx_acquire(mondrian_t *m, rx_t *r, int frames, float thresh, int prob
     {
         float a = M0[(pk - d + 2 * PERIOD) % PERIOD], b = M1[(pk + FRAME + d + PERIOD) % PERIOD];
         if ((a < b ? a : b) < 0.25f * (a + b)) return 0;
+    }
+    /* And they must be a good part of what is there, see ACQ_MATCH. */
+    {
+        const int at[2] = {(pk - d + 2 * PERIOD) % PERIOD, (pk + FRAME + d + PERIOD) % PERIOD};
+        float all = 1e-20f;                        /* what a perfect match would give */
+        for (int root = 0; root < 2; root++)
+            for (int i = at[root]; i < n; i += PERIOD) {
+                float e = 0;
+                for (int k = 0; k < NFFT; k++) e += y[i + k].re * y[i + k].re + y[i + k].im * y[i + k].im;
+                all += e * r->ppower[root];
+            }
+        if (peak < ACQ_MATCH * all) return 0;
     }
     for (int back = 36; back > 0; back--)          /* earliest strong path */
         if (MSUM(pk - back + PERIOD) > 0.35f * peak) { pk = (pk - back + PERIOD) % PERIOD; break; }
